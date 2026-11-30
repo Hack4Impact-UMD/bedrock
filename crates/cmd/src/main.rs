@@ -15,7 +15,7 @@ mod project;
 #[derive(Parser)]
 #[command(name = "bedrock", version)]
 struct Cli {
-    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+    #[arg(long, env = "BEDROCK_DATABASE_URL", hide_env_values = true)]
     database_url: String,
     /// Print results as JSON.
     #[arg(long, global = true)]

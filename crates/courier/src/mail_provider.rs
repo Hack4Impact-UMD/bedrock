@@ -1,4 +1,5 @@
 use crate::domains::{DnsRecord, DomainCheck, DomainStatus};
+use crate::mail::EmailId;
 use aws_sdk_sesv2::config::http::HttpResponse;
 use aws_sdk_sesv2::config::retry::RetryConfig;
 use aws_sdk_sesv2::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
@@ -10,10 +11,14 @@ use aws_sdk_sesv2::operation::get_email_identity::GetEmailIdentityError;
 use aws_sdk_sesv2::operation::send_email::SendEmailError;
 use aws_sdk_sesv2::types::{
     BehaviorOnMxFailure, Body, Content, Destination, EmailContent, MailFromDomainStatus, Message,
-    VerificationStatus,
+    MessageTag, VerificationStatus,
 };
 
 const MAIL_FROM_SUBDOMAIN: &str = "bounce";
+
+/// SES echoes message tags back in its events, so feedback can find the email row even if the
+/// SES message id was never saved to it.
+pub const EMAIL_ID_TAG: &str = "email_id";
 
 pub struct OutgoingEmail<'a> {
     pub from: &'a str,
@@ -66,6 +71,7 @@ pub enum ProviderError {
 pub trait MailProvider {
     fn send_email(
         &self,
+        id: EmailId,
         mail: &OutgoingEmail<'_>,
     ) -> impl Future<Output = Result<MessageId, ProviderError>> + Send;
 
@@ -88,16 +94,31 @@ pub trait MailProvider {
 #[derive(Clone)]
 pub struct SesMailProvider {
     client: aws_sdk_sesv2::Client,
+    configuration_set: Option<String>,
 }
 
 impl SesMailProvider {
     pub fn new(client: aws_sdk_sesv2::Client) -> Self {
-        SesMailProvider { client }
+        SesMailProvider {
+            client,
+            configuration_set: None,
+        }
+    }
+
+    pub fn with_configuration_set(self, configuration_set: Option<String>) -> Self {
+        Self {
+            configuration_set,
+            ..self
+        }
     }
 }
 
 impl MailProvider for SesMailProvider {
-    async fn send_email(&self, mail: &OutgoingEmail<'_>) -> Result<MessageId, ProviderError> {
+    async fn send_email(
+        &self,
+        id: EmailId,
+        mail: &OutgoingEmail<'_>,
+    ) -> Result<MessageId, ProviderError> {
         let content = |data: &str| {
             Content::builder()
                 .data(data)
@@ -133,6 +154,14 @@ impl MailProvider for SesMailProvider {
                     .build(),
             )
             .content(EmailContent::builder().simple(message).build())
+            .set_configuration_set_name(self.configuration_set.clone())
+            .email_tags(
+                MessageTag::builder()
+                    .name(EMAIL_ID_TAG)
+                    .value(id.0.to_string())
+                    .build()
+                    .map_err(anyhow::Error::from)?,
+            )
             .customize()
             // no send retry
             .config_override(aws_sdk_sesv2::Config::builder().retry_config(RetryConfig::disabled()))
@@ -555,7 +584,7 @@ mod tests {
             };
 
             let err = ses
-                .send_email(&mail)
+                .send_email(EmailId(Uuid::new_v4()), &mail)
                 .await
                 .err()
                 .expect("SES must reject mail from an unverified identity");

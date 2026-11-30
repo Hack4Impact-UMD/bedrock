@@ -34,6 +34,8 @@ pub enum EmailStatus {
     /// The send failed in a way that leaves it unclear whether the provider accepted the message,
     /// so it may still be delivered. Callers must not treat it as safe to retry.
     Unknown,
+    Bounce,
+    Complain,
 }
 
 #[derive(FromRow, Debug, Serialize, ToSchema)]
@@ -90,6 +92,11 @@ pub trait EmailRepo {
         &self,
         id: EmailId,
         outcome: &SendOutcome<'_>,
+    ) -> impl Future<Output = Result<Option<Email>>> + Send;
+    fn set_status(
+        &self,
+        id: EmailId,
+        status: EmailStatus,
     ) -> impl Future<Output = Result<Option<Email>>> + Send;
     fn get(&self, id: EmailId) -> impl Future<Output = Result<Option<Email>>> + Send;
     /// Newest first. Pass the last email of a page as `before` to get the next page.
@@ -156,7 +163,13 @@ impl EmailRepo for PostgresEmailRepo {
         let email: Option<Email> = sqlx::query_as(
             r"
         update courier.emails
-        set status = $2, provider_message_id = $3, error = $4
+        set status = (
+            case when status in ('bounce', 'complain') 
+            then status 
+            else $2
+            end
+        ), 
+        provider_message_id = $3, error = $4
         where id = $1
         returning *
         ",
@@ -165,6 +178,23 @@ impl EmailRepo for PostgresEmailRepo {
         .bind(outcome.status)
         .bind(outcome.provider_message_id)
         .bind(outcome.error)
+        .fetch_optional(&self.db)
+        .await?;
+
+        Ok(email)
+    }
+
+    async fn set_status(&self, id: EmailId, status: EmailStatus) -> Result<Option<Email>> {
+        let email: Option<Email> = sqlx::query_as(
+            r"
+        update courier.emails
+        set status = $2
+        where id = $1
+        returning *
+        ",
+        )
+        .bind(id.0)
+        .bind(status)
         .fetch_optional(&self.db)
         .await?;
 
@@ -343,6 +373,36 @@ mod tests {
             assert_eq!(created.status, status);
             assert_eq!(created.error.as_deref(), Some("boom"));
         }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn sets_bounce_and_complain(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let domain = create_domain(&pool, DomainOwner::Project(project), "example.com").await;
+        let repo = PostgresEmailRepo::new(pool);
+        let to = vec!["a@test.com".to_string()];
+        let created = repo.create(project, &email(domain, &to)).await.unwrap();
+
+        for status in [EmailStatus::Bounce, EmailStatus::Complain] {
+            let updated = repo
+                .set_status(EmailId(created.id), status)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(updated.id, created.id);
+            assert_eq!(updated.status, status);
+        }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn set_status_of_unknown_email_is_none(pool: PgPool) {
+        let repo = PostgresEmailRepo::new(pool);
+
+        let updated = repo
+            .set_status(EmailId(Uuid::new_v4()), EmailStatus::Bounce)
+            .await
+            .unwrap();
+        assert!(updated.is_none());
     }
 
     #[sqlx::test(migrations = "../db/migrations")]

@@ -44,6 +44,13 @@ data "aws_iam_policy_document" "lambda_ses" {
     ]
     resources = ["arn:aws:ses:${var.region}:${local.account_id}:identity/*"]
   }
+
+  # SES also authorizes sends against the configuration set they name.
+  statement {
+    sid       = "SesConfigurationSet"
+    actions   = ["ses:SendEmail", "ses:SendRawEmail"]
+    resources = [aws_sesv2_configuration_set.main.arn]
+  }
 }
 
 resource "aws_iam_role_policy" "lambda_ses" {
@@ -74,7 +81,8 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = {
-      DATABASE_URL = var.database_url
+      DATABASE_URL          = var.database_url
+      SES_CONFIGURATION_SET = aws_sesv2_configuration_set.main.configuration_set_name
     }
   }
 
@@ -148,4 +156,117 @@ resource "aws_apigatewayv2_api_mapping" "api" {
   api_id      = aws_apigatewayv2_api.api.id
   domain_name = aws_apigatewayv2_domain_name.api.id
   stage       = aws_apigatewayv2_stage.default.id
+}
+
+# --- SES bounce/complaint feedback ---------------------------------------------
+
+resource "aws_sesv2_configuration_set" "main" {
+  configuration_set_name = "bedrock"
+}
+
+resource "aws_sns_topic" "ses_feedback" {
+  name = "bedrock-ses-feedback"
+}
+
+data "aws_iam_policy_document" "ses_feedback_topic" {
+  statement {
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.ses_feedback.arn]
+
+    principals {
+      type        = "Service"
+      identifiers = ["ses.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [aws_sesv2_configuration_set.main.arn]
+    }
+  }
+}
+
+resource "aws_sns_topic_policy" "ses_feedback" {
+  arn    = aws_sns_topic.ses_feedback.arn
+  policy = data.aws_iam_policy_document.ses_feedback_topic.json
+}
+
+resource "aws_sesv2_configuration_set_event_destination" "ses_feedback" {
+  configuration_set_name = aws_sesv2_configuration_set.main.configuration_set_name
+  event_destination_name = "ses-feedback"
+
+  event_destination {
+    enabled              = true
+    matching_event_types = ["BOUNCE", "COMPLAINT"]
+
+    sns_destination {
+      topic_arn = aws_sns_topic.ses_feedback.arn
+    }
+  }
+
+  depends_on = [aws_sns_topic_policy.ses_feedback]
+}
+
+resource "aws_iam_role" "ses_feedback" {
+  name                 = "bedrock-lambda-ses-feedback"
+  assume_role_policy   = data.aws_iam_policy_document.lambda_assume.json
+  permissions_boundary = "arn:aws:iam::${local.account_id}:policy/${var.lambda_boundary_name}"
+}
+
+resource "aws_iam_role_policy_attachment" "ses_feedback_logs" {
+  role       = aws_iam_role.ses_feedback.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_cloudwatch_log_group" "ses_feedback" {
+  name              = "/aws/lambda/bedrock-ses-feedback"
+  retention_in_days = 14
+}
+
+resource "aws_lambda_function" "ses_feedback" {
+  function_name    = "bedrock-ses-feedback"
+  role             = aws_iam_role.ses_feedback.arn
+  runtime          = "provided.al2023"
+  handler          = "bootstrap"
+  architectures    = ["arm64"]
+  filename         = var.ses_feedback_lambda_zip
+  source_code_hash = filebase64sha256(var.ses_feedback_lambda_zip)
+  memory_size      = 128
+  timeout          = 10
+
+  # Each instance holds Postgres connections; a bounce burst shouldn't crowd out the API.
+  reserved_concurrent_executions = 2
+
+  environment {
+    variables = {
+      DATABASE_URL = var.database_url
+    }
+  }
+
+  depends_on = [
+    aws_cloudwatch_log_group.ses_feedback,
+    aws_iam_role_policy_attachment.ses_feedback_logs,
+  ]
+}
+
+resource "aws_lambda_permission" "sns" {
+  statement_id  = "AllowSNSInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.ses_feedback.function_name
+  principal     = "sns.amazonaws.com"
+  source_arn    = aws_sns_topic.ses_feedback.arn
+}
+
+resource "aws_sns_topic_subscription" "ses_feedback" {
+  topic_arn = aws_sns_topic.ses_feedback.arn
+  protocol  = "lambda"
+  endpoint  = aws_lambda_function.ses_feedback.arn
+
+  depends_on = [aws_lambda_permission.sns]
 }

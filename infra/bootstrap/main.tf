@@ -106,6 +106,12 @@ data "aws_iam_policy_document" "lambda_boundary" {
     ]
     resources = ["arn:aws:ses:*:${local.account_id}:identity/*"]
   }
+
+  statement {
+    sid       = "SesConfigurationSets"
+    actions   = ["ses:SendEmail", "ses:SendRawEmail"]
+    resources = ["arn:aws:ses:*:${local.account_id}:configuration-set/*"]
+  }
 }
 
 resource "aws_iam_policy" "lambda_boundary" {
@@ -279,6 +285,23 @@ data "aws_iam_policy_document" "deploy" {
       "arn:aws:apigateway:${var.region}::/domainnames",
       "arn:aws:apigateway:${var.region}::/domainnames/*",
     ]
+  }
+
+  statement {
+    sid       = "Sns"
+    actions   = ["sns:*"]
+    resources = ["arn:aws:sns:${var.region}:${local.account_id}:bedrock-*"]
+  }
+
+  statement {
+    sid = "SesConfigurationSets"
+    actions = [
+      "ses:*ConfigurationSet*",
+      "ses:TagResource",
+      "ses:UntagResource",
+      "ses:ListTagsForResource",
+    ]
+    resources = ["arn:aws:ses:${var.region}:${local.account_id}:configuration-set/bedrock*"]
   }
 
   # Read-only: the app config looks up the (externally validated) API certificate by domain.
