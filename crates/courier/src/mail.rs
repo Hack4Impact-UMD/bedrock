@@ -167,6 +167,7 @@ impl EmailRepo for PostgresEmailRepo {
             case when status in ('bounce', 'complain') 
             then status 
             else $2
+            end
         ), 
         provider_message_id = $3, error = $4
         where id = $1
