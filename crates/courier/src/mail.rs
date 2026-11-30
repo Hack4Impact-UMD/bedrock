@@ -163,7 +163,12 @@ impl EmailRepo for PostgresEmailRepo {
         let email: Option<Email> = sqlx::query_as(
             r"
         update courier.emails
-        set status = $2, provider_message_id = $3, error = $4
+        set status = (
+            case when status in ('bounce', 'complain') 
+            then status 
+            else $2
+        ), 
+        provider_message_id = $3, error = $4
         where id = $1
         returning *
         ",
