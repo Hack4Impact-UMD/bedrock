@@ -52,7 +52,35 @@ impl Courier<PostgresDomainRepo, PostgresEmailRepo> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feedback {
+    Bounce,
+    Complaint,
+}
+
 impl<D: DomainRepo, M: EmailRepo> Courier<D, M> {
+    pub fn with_configuration_set(self, configuration_set: Option<String>) -> Self {
+        Self {
+            ses_provider: self.ses_provider.with_configuration_set(configuration_set),
+            ..self
+        }
+    }
+
+    pub async fn record_feedback(
+        &self,
+        provider_message_id: &str,
+        feedback: Feedback,
+    ) -> Result<Option<Email>, CourierError> {
+        let status = match feedback {
+            Feedback::Bounce => EmailStatus::Bounce,
+            Feedback::Complaint => EmailStatus::Complain,
+        };
+        Ok(self
+            .email
+            .set_status_by_provider_message_id(provider_message_id, status)
+            .await?)
+    }
+
     pub async fn create_sender_identity(
         &self,
         owner: DomainOwner,

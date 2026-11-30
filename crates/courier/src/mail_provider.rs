@@ -88,11 +88,22 @@ pub trait MailProvider {
 #[derive(Clone)]
 pub struct SesMailProvider {
     client: aws_sdk_sesv2::Client,
+    configuration_set: Option<String>,
 }
 
 impl SesMailProvider {
     pub fn new(client: aws_sdk_sesv2::Client) -> Self {
-        SesMailProvider { client }
+        SesMailProvider {
+            client,
+            configuration_set: None,
+        }
+    }
+
+    pub fn with_configuration_set(self, configuration_set: Option<String>) -> Self {
+        Self {
+            configuration_set,
+            ..self
+        }
     }
 }
 
@@ -133,6 +144,7 @@ impl MailProvider for SesMailProvider {
                     .build(),
             )
             .content(EmailContent::builder().simple(message).build())
+            .set_configuration_set_name(self.configuration_set.clone())
             .customize()
             // no send retry
             .config_override(aws_sdk_sesv2::Config::builder().retry_config(RetryConfig::disabled()))

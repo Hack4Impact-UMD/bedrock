@@ -101,7 +101,7 @@ jobs:
           python-version: "3.13"
       # The PyPI package bundles zig, which cargo-lambda uses to cross-compile for arm64.
       - run: pip install cargo-lambda
-      - run: cargo lambda build --release --arm64 --bin api --locked
+      - run: cargo lambda build --release --arm64 --bin api --bin ses-feedback --locked
 
   terraform:
     runs-on: ubuntu-latest

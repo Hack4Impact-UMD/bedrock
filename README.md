@@ -54,7 +54,7 @@ CI does these checks on each pull request.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo lambda build --release --arm64 --bin api
+cargo lambda build --release --arm64 --bin api --bin ses-feedback
 terraform fmt -check -recursive infra
 ```
 

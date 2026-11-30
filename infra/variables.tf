@@ -19,6 +19,12 @@ variable "lambda_zip" {
   default     = "../target/lambda/api/bootstrap.zip"
 }
 
+variable "ses_feedback_lambda_zip" {
+  description = "Path to the zip produced by `cargo lambda build --release --arm64 --bin ses-feedback --output-format zip`."
+  type        = string
+  default     = "../target/lambda/ses-feedback/bootstrap.zip"
+}
+
 variable "lambda_boundary_name" {
   description = "Permissions boundary created by infra/bootstrap. The deploy role can only create roles that carry it."
   type        = string
