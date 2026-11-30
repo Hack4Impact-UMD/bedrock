@@ -93,9 +93,9 @@ pub trait EmailRepo {
         id: EmailId,
         outcome: &SendOutcome<'_>,
     ) -> impl Future<Output = Result<Option<Email>>> + Send;
-    fn set_status_by_provider_message_id(
+    fn set_status(
         &self,
-        message_id: &str,
+        id: EmailId,
         status: EmailStatus,
     ) -> impl Future<Output = Result<Option<Email>>> + Send;
     fn get(&self, id: EmailId) -> impl Future<Output = Result<Option<Email>>> + Send;
@@ -178,20 +178,16 @@ impl EmailRepo for PostgresEmailRepo {
         Ok(email)
     }
 
-    async fn set_status_by_provider_message_id(
-        &self,
-        message_id: &str,
-        status: EmailStatus,
-    ) -> Result<Option<Email>> {
+    async fn set_status(&self, id: EmailId, status: EmailStatus) -> Result<Option<Email>> {
         let email: Option<Email> = sqlx::query_as(
             r"
         update courier.emails
         set status = $2
-        where provider_message_id = $1
+        where id = $1
         returning *
         ",
         )
-        .bind(message_id)
+        .bind(id.0)
         .bind(status)
         .fetch_optional(&self.db)
         .await?;
@@ -374,7 +370,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
-    async fn sets_bounce_and_complain_by_provider_message_id(pool: PgPool) {
+    async fn sets_bounce_and_complain(pool: PgPool) {
         let project = create_project(&pool, "demo").await;
         let domain = create_domain(&pool, DomainOwner::Project(project), "example.com").await;
         let repo = PostgresEmailRepo::new(pool);
@@ -383,7 +379,7 @@ mod tests {
 
         for status in [EmailStatus::Bounce, EmailStatus::Complain] {
             let updated = repo
-                .set_status_by_provider_message_id("ses-123", status)
+                .set_status(EmailId(created.id), status)
                 .await
                 .unwrap()
                 .unwrap();
@@ -393,11 +389,11 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
-    async fn set_status_ignores_unknown_provider_message_id(pool: PgPool) {
+    async fn set_status_of_unknown_email_is_none(pool: PgPool) {
         let repo = PostgresEmailRepo::new(pool);
 
         let updated = repo
-            .set_status_by_provider_message_id("nope", EmailStatus::Bounce)
+            .set_status(EmailId(Uuid::new_v4()), EmailStatus::Bounce)
             .await
             .unwrap();
         assert!(updated.is_none());

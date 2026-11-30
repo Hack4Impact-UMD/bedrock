@@ -68,17 +68,14 @@ impl<D: DomainRepo, M: EmailRepo> Courier<D, M> {
 
     pub async fn record_feedback(
         &self,
-        provider_message_id: &str,
+        id: EmailId,
         feedback: Feedback,
     ) -> Result<Option<Email>, CourierError> {
         let status = match feedback {
             Feedback::Bounce => EmailStatus::Bounce,
             Feedback::Complaint => EmailStatus::Complain,
         };
-        Ok(self
-            .email
-            .set_status_by_provider_message_id(provider_message_id, status)
-            .await?)
+        Ok(self.email.set_status(id, status).await?)
     }
 
     pub async fn create_sender_identity(
@@ -223,7 +220,11 @@ impl<D: DomainRepo, M: EmailRepo> Courier<D, M> {
         let pending = self.email.create(project_id, &new).await?;
 
         let mail_id = match mode {
-            SendMode::Live => self.ses_provider.send_email(mail).await,
+            SendMode::Live => {
+                self.ses_provider
+                    .send_email(EmailId(pending.id), mail)
+                    .await
+            }
             SendMode::Test => Ok(test_message()),
         };
 

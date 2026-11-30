@@ -1,5 +1,3 @@
-drop index courier.emails_provider_message_id_idx;
-
 -- Postgres can't drop an enum value, so rebuild the type without them.
 update courier.emails set status = 'sent' where status in ('bounce', 'complain');
 alter type courier.email_status rename to email_status_old;

@@ -23,16 +23,14 @@ async fn main() -> Result<(), Error> {
 
 async fn handle(courier: &PgCourierService, event: SnsEvent) -> Result<(), Error> {
     for record in event.records {
-        let Some((message_id, feedback)) = event::parse_ses_event(&record.sns.message) else {
+        let Some((email_id, feedback)) = event::parse_ses_event(&record.sns.message) else {
             tracing::info!(sns_message_id = %record.sns.message_id, "ignoring SNS message");
             continue;
         };
 
-        match courier.record_feedback(&message_id, feedback).await? {
-            Some(email) => {
-                tracing::info!(email_id = %email.id, ?feedback, "recorded SES feedback")
-            }
-            None => tracing::warn!(%message_id, ?feedback, "no email for SES message id"),
+        match courier.record_feedback(email_id, feedback).await? {
+            Some(_) => tracing::info!(email_id = %email_id.0, ?feedback, "recorded SES feedback"),
+            None => tracing::warn!(email_id = %email_id.0, ?feedback, "no email with that id"),
         }
     }
     Ok(())

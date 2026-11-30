@@ -13,3 +13,4 @@ db.workspace = true
 courier.workspace = true
 aws-config.workspace = true
 aws-sdk-sesv2.workspace = true
+uuid.workspace = true
