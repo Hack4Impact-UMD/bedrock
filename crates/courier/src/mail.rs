@@ -201,6 +201,7 @@ pub trait EmailRepo {
         id: EmailId,
         outcome: &SendOutcome<'_>,
     ) -> impl Future<Output = Result<Option<Email>>> + Send;
+    /// A complaint is never overwritten, since it is the more severe reputation signal.
     fn set_status(
         &self,
         id: EmailId,
@@ -332,7 +333,7 @@ impl EmailRepo for PostgresEmailRepo {
         let email: Option<Email> = sqlx::query_as(
             r"
         update courier.emails
-        set status = $2
+        set status = case when status = 'complain' then status else $2 end
         where id = $1
         returning *
         ",
@@ -615,6 +616,23 @@ mod tests {
             assert_eq!(updated.id, created.id);
             assert_eq!(updated.status, status);
         }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn bounce_does_not_overwrite_complaint(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let domain = create_domain(&pool, DomainOwner::Project(project), "example.com").await;
+        let repo = PostgresEmailRepo::new(pool);
+        let to = vec!["a@test.com".to_string(), "b@test.com".to_string()];
+        let id = EmailId(repo.create(project, &email(domain, &to)).await.unwrap().id);
+
+        repo.set_status(id, EmailStatus::Complain).await.unwrap();
+        let updated = repo
+            .set_status(id, EmailStatus::Bounce)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.status, EmailStatus::Complain);
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
