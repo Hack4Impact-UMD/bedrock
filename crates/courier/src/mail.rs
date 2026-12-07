@@ -1,7 +1,9 @@
 use anyhow::Result;
+use chrono::Duration;
 use db::PgPool;
 use identity::ProjectId;
 use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
 use sqlx::prelude::FromRow;
 use sqlx::types::chrono::DateTime;
 use sqlx::types::chrono::Utc;
@@ -81,12 +83,58 @@ pub struct SendOutcome<'a> {
     pub error: Option<&'a str>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SendQuota {
+    limit: i64,
+    window: Duration,
+}
+
+impl SendQuota {
+    pub fn new(limit: i64, window_secs: i64) -> Option<Self> {
+        (limit > 0 && window_secs > 0).then(|| Self {
+            limit,
+            window: Duration::seconds(window_secs),
+        })
+    }
+
+    pub fn limit(&self) -> i64 {
+        self.limit
+    }
+
+    pub fn window_secs(&self) -> i64 {
+        self.window.num_seconds()
+    }
+}
+
+impl Default for SendQuota {
+    fn default() -> Self {
+        Self {
+            limit: 100,
+            window: Duration::hours(1),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CreateEmailError {
+    #[error("send quota exceeded, retry in {retry_after}s")]
+    QuotaExceeded { retry_after: u64 },
+    #[error(transparent)]
+    Internal(#[from] anyhow::Error),
+}
+
+impl From<sqlx::Error> for CreateEmailError {
+    fn from(err: sqlx::Error) -> Self {
+        Self::Internal(err.into())
+    }
+}
+
 pub trait EmailRepo {
     fn create(
         &self,
         project: ProjectId,
         email: &NewEmail<'_>,
-    ) -> impl Future<Output = Result<Email>> + Send;
+    ) -> impl Future<Output = std::result::Result<Email, CreateEmailError>> + Send;
     /// Records the provider's answer for an email created before it was sent.
     fn record_outcome(
         &self,
@@ -117,16 +165,39 @@ pub trait EmailRepo {
 #[derive(Clone)]
 pub struct PostgresEmailRepo {
     db: PgPool,
+    quota: SendQuota,
 }
 
 impl PostgresEmailRepo {
     pub fn new(db: PgPool) -> Self {
-        Self { db }
+        Self {
+            db,
+            quota: SendQuota::default(),
+        }
+    }
+
+    pub fn with_quota(self, quota: SendQuota) -> Self {
+        Self { quota, ..self }
     }
 }
 
 impl EmailRepo for PostgresEmailRepo {
-    async fn create(&self, project: ProjectId, email: &NewEmail<'_>) -> Result<Email> {
+    async fn create(
+        &self,
+        project: ProjectId,
+        email: &NewEmail<'_>,
+    ) -> std::result::Result<Email, CreateEmailError> {
+        let mut tx = self.db.begin().await?;
+
+        lock_project(&mut tx, project).await?;
+        if let Some(retry_after) =
+            exceeds_quota(&mut tx, project, self.quota.limit, self.quota.window).await?
+        {
+            return Err(CreateEmailError::QuotaExceeded {
+                retry_after: retry_after.max(1) as u64,
+            });
+        }
+
         let email: Email = sqlx::query_as(
             r"
         insert into courier.emails (
@@ -149,8 +220,10 @@ impl EmailRepo for PostgresEmailRepo {
         .bind(email.status)
         .bind(email.provider_message_id)
         .bind(email.error)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await?;
+
+        tx.commit().await?;
 
         Ok(email)
     }
@@ -274,6 +347,39 @@ impl EmailRepo for PostgresEmailRepo {
 
         Ok(emails)
     }
+}
+
+async fn lock_project(tx: &mut PgConnection, project: ProjectId) -> Result<()> {
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+        .bind(project.0)
+        .execute(&mut *tx)
+        .await?;
+
+    Ok(())
+}
+
+async fn exceeds_quota(
+    conn: &mut PgConnection,
+    project: ProjectId,
+    quota: i64,
+    window: Duration,
+) -> Result<Option<i64>> {
+    let retry_after: Option<i64> = sqlx::query_scalar(
+        r"
+        select ceil(extract(epoch from created_at + make_interval(secs => $2) - now()))::bigint
+        from courier.emails
+        where project_id = $1 and mode = 'live' and created_at > now() - make_interval(secs => $2)
+        order by created_at desc
+        offset $3 - 1 limit 1
+        ",
+    )
+    .bind(project.0)
+    .bind(window.num_seconds())
+    .bind(quota)
+    .fetch_optional(conn)
+    .await?;
+
+    Ok(retry_after)
 }
 
 #[cfg(test)]
@@ -541,5 +647,47 @@ mod tests {
             let email = repo.get(id).await.unwrap().unwrap();
             assert!(email.domain_id.is_none());
         }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn create_rejects_sends_over_quota(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let other = create_project(&pool, "other").await;
+        let domain = create_domain(&pool, DomainOwner::Shared, "example.com").await;
+        let quota = SendQuota::new(3, 3600).unwrap();
+        let repo = PostgresEmailRepo::new(pool).with_quota(quota);
+        let to = vec!["a@test.com".to_string()];
+
+        for _ in 0..quota.limit() {
+            repo.create(project, &email(domain, &to)).await.unwrap();
+        }
+
+        let err = repo.create(project, &email(domain, &to)).await.unwrap_err();
+        let CreateEmailError::QuotaExceeded { retry_after } = err else {
+            panic!("expected QuotaExceeded, got {err:?}");
+        };
+        let window = quota.window_secs() as u64;
+        assert!((window - 60..=window).contains(&retry_after));
+
+        repo.create(other, &email(domain, &to)).await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn test_sends_do_not_count_toward_quota(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let domain = create_domain(&pool, DomainOwner::Project(project), "example.com").await;
+        let quota = SendQuota::new(3, 3600).unwrap();
+        let repo = PostgresEmailRepo::new(pool).with_quota(quota);
+        let to = vec!["a@test.com".to_string()];
+        let test = |domain| NewEmail {
+            mode: SendMode::Test,
+            ..email(domain, &to)
+        };
+
+        for _ in 0..quota.limit() {
+            repo.create(project, &test(domain)).await.unwrap();
+        }
+
+        repo.create(project, &email(domain, &to)).await.unwrap();
     }
 }

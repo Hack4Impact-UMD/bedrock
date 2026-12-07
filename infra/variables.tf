@@ -60,3 +60,25 @@ variable "lambda_reserved_concurrency" {
   type        = number
   default     = 10
 }
+
+variable "send_quota" {
+  description = "Live emails each project may send per window. Exposed to the API Lambda as SEND_QUOTA."
+  type        = number
+  default     = 100
+
+  validation {
+    condition     = var.send_quota >= 1 && floor(var.send_quota) == var.send_quota
+    error_message = "send_quota must be a positive whole number."
+  }
+}
+
+variable "send_quota_window_secs" {
+  description = "Length in seconds of the sliding window send_quota applies to. Exposed as SEND_QUOTA_WINDOW_SECS."
+  type        = number
+  default     = 3600
+
+  validation {
+    condition     = var.send_quota_window_secs >= 1 && floor(var.send_quota_window_secs) == var.send_quota_window_secs
+    error_message = "send_quota_window_secs must be a positive whole number."
+  }
+}

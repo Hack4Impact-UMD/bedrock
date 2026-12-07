@@ -81,8 +81,10 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = {
-      DATABASE_URL          = var.database_url
-      SES_CONFIGURATION_SET = aws_sesv2_configuration_set.main.configuration_set_name
+      DATABASE_URL           = var.database_url
+      SES_CONFIGURATION_SET  = aws_sesv2_configuration_set.main.configuration_set_name
+      SEND_QUOTA             = var.send_quota
+      SEND_QUOTA_WINDOW_SECS = var.send_quota_window_secs
     }
   }
 
