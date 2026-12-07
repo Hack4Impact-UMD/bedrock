@@ -49,7 +49,9 @@ impl ApiError {
                 CourierError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
                 CourierError::NotFound => StatusCode::NOT_FOUND,
                 CourierError::Taken => StatusCode::CONFLICT,
-                CourierError::QuotaExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
+                CourierError::QuotaExceeded { .. } | CourierError::ReputationPaused { .. } => {
+                    StatusCode::TOO_MANY_REQUESTS
+                }
                 CourierError::Provider(provider_error) => match provider_error {
                     courier::ProviderError::AlreadyExists => StatusCode::CONFLICT,
                     courier::ProviderError::Rejected(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -74,7 +76,11 @@ impl IntoResponse for ApiError {
             Self::Courier(err) => err.to_string(),
         };
         let mut res = (status, Json(ErrorBody { error })).into_response();
-        if let Self::Courier(CourierError::QuotaExceeded { retry_after }) = self {
+        if let Self::Courier(
+            CourierError::QuotaExceeded { retry_after }
+            | CourierError::ReputationPaused { retry_after },
+        ) = self
+        {
             res.headers_mut()
                 .insert(header::RETRY_AFTER, retry_after.into());
         }

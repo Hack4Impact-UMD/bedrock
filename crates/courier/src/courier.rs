@@ -11,7 +11,7 @@ use crate::{
     domains::{Domain, DomainCheck, DomainOwner, DomainRepo, PostgresDomainRepo},
     mail::{
         CreateEmailError, Email, EmailId, EmailRepo, EmailStatus, NewEmail, PostgresEmailRepo,
-        SendMode, SendOutcome, SendQuota,
+        ReputationLimit, SendMode, SendOutcome, SendQuota,
     },
     mail_provider::{MailProvider, MessageId, OutgoingEmail, ProviderError, SesMailProvider},
 };
@@ -37,6 +37,8 @@ pub enum CourierError {
     Provider(#[from] ProviderError),
     #[error("send quota exceeded, retry in {retry_after}s")]
     QuotaExceeded { retry_after: u64 },
+    #[error("sending paused: recent bounce or complaint rate too high, retry in {retry_after}s")]
+    ReputationPaused { retry_after: u64 },
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -45,6 +47,9 @@ impl From<CreateEmailError> for CourierError {
     fn from(err: CreateEmailError) -> Self {
         match err {
             CreateEmailError::QuotaExceeded { retry_after } => Self::QuotaExceeded { retry_after },
+            CreateEmailError::ReputationPaused { retry_after } => {
+                Self::ReputationPaused { retry_after }
+            }
             CreateEmailError::Internal(e) => Self::Internal(e),
         }
     }
@@ -66,6 +71,13 @@ impl Courier<PostgresDomainRepo, PostgresEmailRepo> {
     pub fn with_send_quota(self, quota: SendQuota) -> Self {
         Self {
             email: self.email.with_quota(quota),
+            ..self
+        }
+    }
+
+    pub fn with_reputation_limit(self, limit: ReputationLimit) -> Self {
+        Self {
+            email: self.email.with_reputation_limit(limit),
             ..self
         }
     }

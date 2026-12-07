@@ -322,7 +322,7 @@ async fn get_mail(
         (status = 401, description = "Missing or invalid API key", body = ErrorBody),
         (status = 404, description = "Sender domain not found", body = ErrorBody),
         (status = 422, description = "Rejected by the mail provider", body = ErrorBody),
-        (status = 429, description = "Project send quota exceeded", body = ErrorBody,
+        (status = 429, description = "Project send quota exceeded, or sending paused for a high bounce or complaint rate", body = ErrorBody,
          headers(("Retry-After" = u64, description = "Seconds until a send is allowed"))),
     ),
 )]
