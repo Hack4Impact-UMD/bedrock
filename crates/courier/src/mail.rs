@@ -826,6 +826,36 @@ mod tests {
         repo.set_status(ids[0], EmailStatus::Bounce).await.unwrap();
         repo.create(project, &email(domain, &to)).await.unwrap();
 
+        repo.set_status(ids[1], EmailStatus::Bounce).await.unwrap();
+        let err = repo.create(project, &email(domain, &to)).await.unwrap_err();
+        let CreateEmailError::ReputationPaused { retry_after } = err else {
+            panic!("expected ReputationPaused, got {err:?}");
+        };
+        let window = limit.window_secs() as u64;
+        assert!((window - 60..=window).contains(&retry_after));
+
+        repo.create(other, &email(domain, &to)).await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn create_pauses_projects_with_high_complaint_rate(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let domain = create_domain(&pool, DomainOwner::Project(project), "example.com").await;
+        let limit = ReputationLimit::new(3600, 4, 1.0, 0.25).unwrap();
+        let repo = PostgresEmailRepo::new(pool).with_reputation_limit(limit);
+        let to = vec!["a@test.com".to_string()];
+
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            ids.push(EmailId(
+                repo.create(project, &email(domain, &to)).await.unwrap().id,
+            ));
+        }
+        repo.set_status(ids[0], EmailStatus::Complain)
+            .await
+            .unwrap();
+        repo.create(project, &email(domain, &to)).await.unwrap();
+
         repo.set_status(ids[1], EmailStatus::Complain)
             .await
             .unwrap();
@@ -835,8 +865,6 @@ mod tests {
         };
         let window = limit.window_secs() as u64;
         assert!((window - 60..=window).contains(&retry_after));
-
-        repo.create(other, &email(domain, &to)).await.unwrap();
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
