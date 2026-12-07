@@ -9,6 +9,13 @@ use uuid::Uuid;
 struct SesEvent {
     event_type: String,
     mail: Mail,
+    bounce: Option<Bounce>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Bounce {
+    bounce_type: String,
 }
 
 #[derive(Deserialize)]
@@ -20,7 +27,8 @@ struct Mail {
 pub fn parse_ses_event(message: &str) -> Option<(EmailId, Feedback)> {
     let event: SesEvent = serde_json::from_str(message).ok()?;
     let feedback = match event.event_type.as_str() {
-        "Bounce" => Feedback::Bounce,
+        // Transient and undetermined bounces don't hurt sender reputation, so they aren't recorded.
+        "Bounce" if event.bounce?.bounce_type == "Permanent" => Feedback::Bounce,
         "Complaint" => Feedback::Complaint,
         _ => return None,
     };
@@ -55,6 +63,17 @@ mod tests {
         }}"#
         );
         assert_eq!(parse_ses_event(&msg), Some((id(), Feedback::Bounce)));
+    }
+
+    #[test]
+    fn ignores_transient_and_undetermined_bounces() {
+        for bounce_type in ["Transient", "Undetermined"] {
+            let msg = format!(
+                r#"{{"eventType": "Bounce", "bounce": {{"bounceType": "{bounce_type}"}},
+                    "mail": {{"tags": {{"email_id": ["{ID}"]}}}}}}"#
+            );
+            assert_eq!(parse_ses_event(&msg), None);
+        }
     }
 
     #[test]

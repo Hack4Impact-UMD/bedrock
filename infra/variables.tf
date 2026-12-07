@@ -60,3 +60,69 @@ variable "lambda_reserved_concurrency" {
   type        = number
   default     = 10
 }
+
+variable "send_quota" {
+  description = "Live emails each project may send per window. Exposed to the API Lambda as SEND_QUOTA."
+  type        = number
+  default     = 100
+
+  validation {
+    condition     = var.send_quota >= 1 && floor(var.send_quota) == var.send_quota
+    error_message = "send_quota must be a positive whole number."
+  }
+}
+
+variable "send_quota_window_secs" {
+  description = "Length in seconds of the sliding window send_quota applies to. Exposed as SEND_QUOTA_WINDOW_SECS."
+  type        = number
+  default     = 3600
+
+  validation {
+    condition     = var.send_quota_window_secs >= 1 && floor(var.send_quota_window_secs) == var.send_quota_window_secs
+    error_message = "send_quota_window_secs must be a positive whole number."
+  }
+}
+
+variable "reputation_window_secs" {
+  description = "Sliding window in seconds over which each project's bounce and complaint rates are measured."
+  type        = number
+  default     = 86400
+
+  validation {
+    condition     = var.reputation_window_secs >= 1 && floor(var.reputation_window_secs) == var.reputation_window_secs
+    error_message = "reputation_window_secs must be a positive whole number."
+  }
+}
+
+variable "reputation_min_sends" {
+  description = "Live emails a project must have sent in the window before its rates can pause sending."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.reputation_min_sends >= 1 && floor(var.reputation_min_sends) == var.reputation_min_sends
+    error_message = "reputation_min_sends must be a positive whole number."
+  }
+}
+
+variable "max_bounce_rate" {
+  description = "Fraction of a project's recent live emails that may bounce before its sending is paused."
+  type        = number
+  default     = 0.05
+
+  validation {
+    condition     = var.max_bounce_rate > 0 && var.max_bounce_rate <= 1
+    error_message = "max_bounce_rate must be in (0, 1]."
+  }
+}
+
+variable "max_complaint_rate" {
+  description = "Fraction of a project's recent live emails that may draw complaints before its sending is paused."
+  type        = number
+  default     = 0.01
+
+  validation {
+    condition     = var.max_complaint_rate > 0 && var.max_complaint_rate <= 1
+    error_message = "max_complaint_rate must be in (0, 1]."
+  }
+}

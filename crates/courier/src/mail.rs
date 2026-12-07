@@ -1,7 +1,9 @@
 use anyhow::Result;
+use chrono::Duration;
 use db::PgPool;
 use identity::ProjectId;
 use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
 use sqlx::prelude::FromRow;
 use sqlx::types::chrono::DateTime;
 use sqlx::types::chrono::Utc;
@@ -81,18 +83,125 @@ pub struct SendOutcome<'a> {
     pub error: Option<&'a str>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SendQuota {
+    limit: i64,
+    window: Duration,
+}
+
+impl SendQuota {
+    pub fn new(limit: i64, window_secs: i64) -> Option<Self> {
+        (limit > 0 && window_secs > 0).then(|| Self {
+            limit,
+            window: Duration::seconds(window_secs),
+        })
+    }
+
+    pub fn limit(&self) -> i64 {
+        self.limit
+    }
+
+    pub fn window_secs(&self) -> i64 {
+        self.window.num_seconds()
+    }
+}
+
+impl Default for SendQuota {
+    fn default() -> Self {
+        Self {
+            limit: 100,
+            window: Duration::hours(1),
+        }
+    }
+}
+
+// enforces project reputation limits
+#[derive(Clone, Copy, Debug)]
+pub struct ReputationLimit {
+    window: Duration,
+    min_sends: i64,
+    max_bounce_rate: f64,
+    max_complaint_rate: f64,
+}
+
+impl ReputationLimit {
+    /// Returns `None` unless the window and minimum are positive and both rates are in (0, 1].
+    pub fn new(
+        window_secs: i64,
+        min_sends: i64,
+        max_bounce_rate: f64,
+        max_complaint_rate: f64,
+    ) -> Option<Self> {
+        let rate_ok = |r: f64| r > 0.0 && r <= 1.0;
+        (window_secs > 0
+            && min_sends > 0
+            && rate_ok(max_bounce_rate)
+            && rate_ok(max_complaint_rate))
+        .then(|| Self {
+            window: Duration::seconds(window_secs),
+            min_sends,
+            max_bounce_rate,
+            max_complaint_rate,
+        })
+    }
+
+    pub fn window_secs(&self) -> i64 {
+        self.window.num_seconds()
+    }
+
+    pub fn min_sends(&self) -> i64 {
+        self.min_sends
+    }
+
+    pub fn max_bounce_rate(&self) -> f64 {
+        self.max_bounce_rate
+    }
+
+    pub fn max_complaint_rate(&self) -> f64 {
+        self.max_complaint_rate
+    }
+}
+
+impl Default for ReputationLimit {
+    fn default() -> Self {
+        Self {
+            window: Duration::hours(24),
+            min_sends: 20,
+            max_bounce_rate: 0.05,
+            max_complaint_rate: 0.01,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CreateEmailError {
+    #[error("send quota exceeded, retry in {retry_after}s")]
+    QuotaExceeded { retry_after: u64 },
+    #[error("sending paused: recent bounce or complaint rate too high, retry in {retry_after}s")]
+    ReputationPaused { retry_after: u64 },
+    #[error(transparent)]
+    Internal(#[from] anyhow::Error),
+}
+
+impl From<sqlx::Error> for CreateEmailError {
+    fn from(err: sqlx::Error) -> Self {
+        Self::Internal(err.into())
+    }
+}
+
 pub trait EmailRepo {
     fn create(
         &self,
         project: ProjectId,
         email: &NewEmail<'_>,
-    ) -> impl Future<Output = Result<Email>> + Send;
+    ) -> impl Future<Output = std::result::Result<Email, CreateEmailError>> + Send;
     /// Records the provider's answer for an email created before it was sent.
     fn record_outcome(
         &self,
         id: EmailId,
         outcome: &SendOutcome<'_>,
     ) -> impl Future<Output = Result<Option<Email>>> + Send;
+    /// A complaint is never overwritten, since it is the more severe reputation signal.
     fn set_status(
         &self,
         id: EmailId,
@@ -117,16 +226,50 @@ pub trait EmailRepo {
 #[derive(Clone)]
 pub struct PostgresEmailRepo {
     db: PgPool,
+    quota: SendQuota,
+    reputation: ReputationLimit,
 }
 
 impl PostgresEmailRepo {
     pub fn new(db: PgPool) -> Self {
-        Self { db }
+        Self {
+            db,
+            quota: SendQuota::default(),
+            reputation: ReputationLimit::default(),
+        }
+    }
+
+    pub fn with_quota(self, quota: SendQuota) -> Self {
+        Self { quota, ..self }
+    }
+
+    pub fn with_reputation_limit(self, reputation: ReputationLimit) -> Self {
+        Self { reputation, ..self }
     }
 }
 
 impl EmailRepo for PostgresEmailRepo {
-    async fn create(&self, project: ProjectId, email: &NewEmail<'_>) -> Result<Email> {
+    async fn create(
+        &self,
+        project: ProjectId,
+        email: &NewEmail<'_>,
+    ) -> std::result::Result<Email, CreateEmailError> {
+        let mut tx = self.db.begin().await?;
+
+        lock_project(&mut tx, project).await?;
+        if let Some(retry_after) = reputation_paused(&mut tx, project, &self.reputation).await? {
+            return Err(CreateEmailError::ReputationPaused {
+                retry_after: retry_after.max(1) as u64,
+            });
+        }
+        if let Some(retry_after) =
+            exceeds_quota(&mut tx, project, self.quota.limit, self.quota.window).await?
+        {
+            return Err(CreateEmailError::QuotaExceeded {
+                retry_after: retry_after.max(1) as u64,
+            });
+        }
+
         let email: Email = sqlx::query_as(
             r"
         insert into courier.emails (
@@ -149,8 +292,10 @@ impl EmailRepo for PostgresEmailRepo {
         .bind(email.status)
         .bind(email.provider_message_id)
         .bind(email.error)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await?;
+
+        tx.commit().await?;
 
         Ok(email)
     }
@@ -188,7 +333,7 @@ impl EmailRepo for PostgresEmailRepo {
         let email: Option<Email> = sqlx::query_as(
             r"
         update courier.emails
-        set status = $2
+        set status = case when status = 'complain' then status else $2 end
         where id = $1
         returning *
         ",
@@ -274,6 +419,85 @@ impl EmailRepo for PostgresEmailRepo {
 
         Ok(emails)
     }
+}
+
+async fn lock_project(tx: &mut PgConnection, project: ProjectId) -> Result<()> {
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+        .bind(project.0)
+        .execute(&mut *tx)
+        .await?;
+
+    Ok(())
+}
+
+async fn exceeds_quota(
+    conn: &mut PgConnection,
+    project: ProjectId,
+    quota: i64,
+    window: Duration,
+) -> Result<Option<i64>> {
+    let retry_after: Option<i64> = sqlx::query_scalar(
+        r"
+        select ceil(extract(epoch from created_at + make_interval(secs => $2) - now()))::bigint
+        from courier.emails
+        where project_id = $1 and mode = 'live' and created_at > now() - make_interval(secs => $2)
+        order by created_at desc
+        offset $3 - 1 limit 1
+        ",
+    )
+    .bind(project.0)
+    .bind(window.num_seconds())
+    .bind(quota)
+    .fetch_optional(conn)
+    .await?;
+
+    Ok(retry_after)
+}
+
+async fn reputation_paused(
+    conn: &mut PgConnection,
+    project: ProjectId,
+    limit: &ReputationLimit,
+) -> Result<Option<i64>> {
+    let retry_after: Option<i64> = sqlx::query_scalar(
+        r"
+        with recent as (
+            select id, created_at, status
+            from courier.emails
+            where project_id = $1 and mode = 'live' and status <> 'failed'
+              and created_at > now() - make_interval(secs => $2)
+        ),
+        tallied as (
+            select id, created_at,
+                count(*) over everything as total,
+                count(*) filter (where status = 'bounce') over everything as bounces,
+                count(*) filter (where status = 'complain') over everything as complaints,
+                count(*) over aged as gone,
+                count(*) filter (where status = 'bounce') over aged as gone_bounces,
+                count(*) filter (where status = 'complain') over aged as gone_complaints
+            from recent
+            window everything as (), aged as (order by created_at, id)
+        )
+        select ceil(extract(epoch from created_at + make_interval(secs => $2) - now()))::bigint
+        from tallied
+        where total >= $3
+          and (bounces > $4 * total or complaints > $5 * total)
+          and (total - gone < $3
+               or (bounces - gone_bounces <= $4 * (total - gone)
+                   and complaints - gone_complaints <= $5 * (total - gone)))
+        order by created_at, id
+        limit 1
+        ",
+    )
+    .bind(project.0)
+    .bind(limit.window.num_seconds())
+    .bind(limit.min_sends)
+    .bind(limit.max_bounce_rate)
+    .bind(limit.max_complaint_rate)
+    .fetch_optional(conn)
+    .await?;
+
+    Ok(retry_after)
 }
 
 #[cfg(test)]
@@ -392,6 +616,23 @@ mod tests {
             assert_eq!(updated.id, created.id);
             assert_eq!(updated.status, status);
         }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn bounce_does_not_overwrite_complaint(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let domain = create_domain(&pool, DomainOwner::Project(project), "example.com").await;
+        let repo = PostgresEmailRepo::new(pool);
+        let to = vec!["a@test.com".to_string(), "b@test.com".to_string()];
+        let id = EmailId(repo.create(project, &email(domain, &to)).await.unwrap().id);
+
+        repo.set_status(id, EmailStatus::Complain).await.unwrap();
+        let updated = repo
+            .set_status(id, EmailStatus::Bounce)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.status, EmailStatus::Complain);
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
@@ -541,5 +782,122 @@ mod tests {
             let email = repo.get(id).await.unwrap().unwrap();
             assert!(email.domain_id.is_none());
         }
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn create_rejects_sends_over_quota(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let other = create_project(&pool, "other").await;
+        let domain = create_domain(&pool, DomainOwner::Shared, "example.com").await;
+        let quota = SendQuota::new(3, 3600).unwrap();
+        let repo = PostgresEmailRepo::new(pool).with_quota(quota);
+        let to = vec!["a@test.com".to_string()];
+
+        for _ in 0..quota.limit() {
+            repo.create(project, &email(domain, &to)).await.unwrap();
+        }
+
+        let err = repo.create(project, &email(domain, &to)).await.unwrap_err();
+        let CreateEmailError::QuotaExceeded { retry_after } = err else {
+            panic!("expected QuotaExceeded, got {err:?}");
+        };
+        let window = quota.window_secs() as u64;
+        assert!((window - 60..=window).contains(&retry_after));
+
+        repo.create(other, &email(domain, &to)).await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn test_sends_do_not_count_toward_quota(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let domain = create_domain(&pool, DomainOwner::Project(project), "example.com").await;
+        let quota = SendQuota::new(3, 3600).unwrap();
+        let repo = PostgresEmailRepo::new(pool).with_quota(quota);
+        let to = vec!["a@test.com".to_string()];
+        let test = |domain| NewEmail {
+            mode: SendMode::Test,
+            ..email(domain, &to)
+        };
+
+        for _ in 0..quota.limit() {
+            repo.create(project, &test(domain)).await.unwrap();
+        }
+
+        repo.create(project, &email(domain, &to)).await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn create_pauses_projects_with_high_bounce_rate(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let other = create_project(&pool, "other").await;
+        let domain = create_domain(&pool, DomainOwner::Shared, "example.com").await;
+        let limit = ReputationLimit::new(3600, 4, 0.25, 0.25).unwrap();
+        let repo = PostgresEmailRepo::new(pool).with_reputation_limit(limit);
+        let to = vec!["a@test.com".to_string()];
+
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            ids.push(EmailId(
+                repo.create(project, &email(domain, &to)).await.unwrap().id,
+            ));
+        }
+        repo.set_status(ids[0], EmailStatus::Bounce).await.unwrap();
+        repo.create(project, &email(domain, &to)).await.unwrap();
+
+        repo.set_status(ids[1], EmailStatus::Bounce).await.unwrap();
+        let err = repo.create(project, &email(domain, &to)).await.unwrap_err();
+        let CreateEmailError::ReputationPaused { retry_after } = err else {
+            panic!("expected ReputationPaused, got {err:?}");
+        };
+        let window = limit.window_secs() as u64;
+        assert!((window - 60..=window).contains(&retry_after));
+
+        repo.create(other, &email(domain, &to)).await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn create_pauses_projects_with_high_complaint_rate(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let domain = create_domain(&pool, DomainOwner::Project(project), "example.com").await;
+        let limit = ReputationLimit::new(3600, 4, 1.0, 0.25).unwrap();
+        let repo = PostgresEmailRepo::new(pool).with_reputation_limit(limit);
+        let to = vec!["a@test.com".to_string()];
+
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            ids.push(EmailId(
+                repo.create(project, &email(domain, &to)).await.unwrap().id,
+            ));
+        }
+        repo.set_status(ids[0], EmailStatus::Complain)
+            .await
+            .unwrap();
+        repo.create(project, &email(domain, &to)).await.unwrap();
+
+        repo.set_status(ids[1], EmailStatus::Complain)
+            .await
+            .unwrap();
+        let err = repo.create(project, &email(domain, &to)).await.unwrap_err();
+        let CreateEmailError::ReputationPaused { retry_after } = err else {
+            panic!("expected ReputationPaused, got {err:?}");
+        };
+        let window = limit.window_secs() as u64;
+        assert!((window - 60..=window).contains(&retry_after));
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn reputation_limit_ignores_projects_below_min_sends(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let domain = create_domain(&pool, DomainOwner::Project(project), "example.com").await;
+        let limit = ReputationLimit::new(3600, 4, 0.25, 0.25).unwrap();
+        let repo = PostgresEmailRepo::new(pool).with_reputation_limit(limit);
+        let to = vec!["a@test.com".to_string()];
+
+        for _ in 0..3 {
+            let id = EmailId(repo.create(project, &email(domain, &to)).await.unwrap().id);
+            repo.set_status(id, EmailStatus::Bounce).await.unwrap();
+        }
+
+        repo.create(project, &email(domain, &to)).await.unwrap();
     }
 }
