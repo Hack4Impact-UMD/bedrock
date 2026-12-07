@@ -7,6 +7,15 @@ An API providing shared foundational services for H4I projects:
 
 More services (e.g. analytics, logging and alerting) can be added later. Inspired by GT Bits of Good's [juno](https://github.com/GTBitsOfGood/juno).
 
+## Usage Notes
+
+### Email
+
+Bedrock uses AWS SES to send email. It should only be used for transactional email (ie. email that is sent in response to a user action or event). Along with the standard restrictions enforced by AWS SES, the following quotas and limits are enforced on projects in order to preserve our sender reputation:
+* Maximum Bounce Rate: Project sending is paused if it exceeds 5% bounced emails within the last 24 hours (min 20 sends)
+* Maximum Complaint Rate: Project sending is paused if it exceeds 1% complaints within the last 24 hours (min 20 sends)
+* Rate Limit: Project are subject to a 100 emails per hour rate limit
+
 ## Architecture
 
 <picture>
@@ -14,8 +23,7 @@ More services (e.g. analytics, logging and alerting) can be added later. Inspire
   <img alt="Architecture diagram" src="docs/architecture-light.svg">
 </picture>
 
-`bedrock` is a modular monolith. Each service is a library crate in `crates/`, and all of them compile into one
-Lambda binary. To add a service, simply add another crate and expose its public API.
+`bedrock` is a modular monolith. Each service is a library crate in `crates/`. To add a service or binary, simply add another crate and expose its public API.
 
 ## Local development
 
@@ -45,20 +53,6 @@ scratch database.
 #### AWS Emulator
 
 To develop locally against the AWS emulator, use the `scripts/dev-emulator.sh` script. Tests that require the emulator will be skipped unless you use this script.
-
-### CI checks
-
-CI does these checks on each pull request.
-
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo lambda build --release --arm64 --bin api --bin ses-feedback
-terraform fmt -check -recursive infra
-```
-
-To correct format errors, use `cargo fmt --all` and `terraform fmt -recursive infra`.
 
 ## Deployment
 
