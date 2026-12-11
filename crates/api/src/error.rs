@@ -58,6 +58,7 @@ impl ApiError {
                     courier::ProviderError::NotFound => StatusCode::NOT_FOUND,
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
                 },
+                CourierError::Throttled { .. } => StatusCode::TOO_MANY_REQUESTS,
             },
         }
     }
@@ -78,7 +79,8 @@ impl IntoResponse for ApiError {
         let mut res = (status, Json(ErrorBody { error })).into_response();
         if let Self::Courier(
             CourierError::QuotaExceeded { retry_after }
-            | CourierError::ReputationPaused { retry_after },
+            | CourierError::ReputationPaused { retry_after }
+            | CourierError::Throttled { retry_after },
         ) = self
         {
             res.headers_mut()

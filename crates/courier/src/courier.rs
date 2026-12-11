@@ -29,6 +29,8 @@ pub enum CourierError {
     NotFound,
     #[error("domain taken")]
     Taken,
+    #[error("throttled by provider rate limit")]
+    Throttled { retry_after: u64 },
     #[error("not a valid domain name: {0}")]
     InvalidDomain(String),
     #[error(transparent)]
@@ -259,6 +261,12 @@ impl<D: DomainRepo, M: EmailRepo> Courier<D, M> {
             SendMode::Test => Ok(test_message()),
         };
 
+        if matches!(mail_id, Err(ProviderError::Throttled)) {
+            return Err(CourierError::Throttled {
+                retry_after: 1, // probably just a 1 second burst limit exceeded
+            });
+        }
+
         let (status, id, error) = match mail_id {
             Ok(id) => (EmailStatus::Sent, Some(id.0), None),
             Err(e @ ProviderError::Uncertain(_)) => {
@@ -266,6 +274,7 @@ impl<D: DomainRepo, M: EmailRepo> Courier<D, M> {
             }
             Err(e) => (EmailStatus::Failed, None, Some(e.to_string())),
         };
+
         let outcome = SendOutcome {
             status,
             provider_message_id: id.as_deref(),

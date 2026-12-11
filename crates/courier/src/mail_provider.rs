@@ -64,6 +64,8 @@ pub enum ProviderError {
     AlreadyExists,
     #[error("identity not found")]
     NotFound,
+    #[error("sending throttled by rate limit")]
+    Throttled,
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -173,6 +175,7 @@ impl MailProvider for SesMailProvider {
                     | SendEmailError::MailFromDomainNotVerifiedException(_)
                     | SendEmailError::BadRequestException(_),
                 ) => ProviderError::Rejected(err.message().unwrap_or("rejected").to_string()),
+                Some(SendEmailError::TooManyRequestsException(_)) => ProviderError::Throttled,
                 _ if outcome_unknown(&err) => {
                     ProviderError::Uncertain(DisplayErrorContext(&err).to_string())
                 }
