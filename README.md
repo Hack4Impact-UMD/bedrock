@@ -1,11 +1,12 @@
 # bedrock
 
-An API providing shared foundational services for H4I projects:
+An API providing shared services for H4I projects:
 
 * Transactional email (AWS SES)
+* Project Analytics (coming soon...)
 * Per-project API key authentication
 
-More services (e.g. analytics, logging and alerting) can be added later. Inspired by GT Bits of Good's [juno](https://github.com/GTBitsOfGood/juno).
+Inspired by GT Bits of Good's [juno](https://github.com/GTBitsOfGood/juno).
 
 ## Usage Notes
 
@@ -14,9 +15,9 @@ More services (e.g. analytics, logging and alerting) can be added later. Inspire
 Bedrock uses AWS SES to send email. It should only be used for transactional email (ie. email that is sent in response to a user action or event). Along with the standard restrictions enforced by AWS SES, the following quotas and limits are enforced on projects in order to preserve our sender reputation:
 * Maximum Bounce Rate: Project sending is paused if it exceeds 5% bounced emails within the last 24 hours (min 20 sends)
 * Maximum Complaint Rate: Project sending is paused if it exceeds 1% complaints within the last 24 hours (min 20 sends)
-* Rate Limit: Projects are subject to a 100 emails per hour rate limit
+* Rate Limit: Projects are subject to a 100 emails per hour rate limit along with the SES global rate limit of 14 sends/sec across all projects
 
-If your project is paused, the send request will return an HTTP 429 along with a `Retry-After` header indicating when its safe to try sending again.
+If your project is paused, the send request will return an HTTP 429 along with a `Retry-After` header indicating when it might be safe to try sending again. Your client should handle these errors to ensure mail is properly sent. If you need reliable high frequency sending, you should create your own outbox system with automatic retries on errors.
 
 ## Architecture
 
