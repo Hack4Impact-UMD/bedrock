@@ -1,4 +1,9 @@
-# bedrock
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
+  <img src="docs/banner-light.svg" alt="Hack4Impact-UMD | bedrock" width="430">
+</picture>
+
+---
 
 An API providing shared services for H4I projects:
 
