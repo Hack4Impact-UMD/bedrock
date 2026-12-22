@@ -95,7 +95,7 @@ variable "reputation_window_secs" {
 }
 
 variable "reputation_min_sends" {
-  description = "Live emails a project must have sent in the window before its rates can pause sending."
+  description = "Recipients a project must have sent live email to in the window before its rates can pause sending."
   type        = number
   default     = 20
 
@@ -106,7 +106,7 @@ variable "reputation_min_sends" {
 }
 
 variable "max_bounce_rate" {
-  description = "Fraction of a project's recent live emails that may bounce before its sending is paused."
+  description = "Fraction of a project's recent live email recipients that may bounce before its sending is paused."
   type        = number
   default     = 0.05
 
@@ -117,7 +117,7 @@ variable "max_bounce_rate" {
 }
 
 variable "max_complaint_rate" {
-  description = "Fraction of a project's recent live emails that may draw complaints before its sending is paused."
+  description = "Fraction of a project's recent live email recipients that may draw complaints before its sending is paused."
   type        = number
   default     = 0.01
 
