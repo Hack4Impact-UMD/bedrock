@@ -462,19 +462,21 @@ async fn reputation_paused(
     let retry_after: Option<i64> = sqlx::query_scalar(
         r"
         with recent as (
-            select id, created_at, status
+            select id, created_at, status,
+                cardinality(to_addresses) + cardinality(cc_addresses)
+                    + cardinality(bcc_addresses) as recipients
             from courier.emails
             where project_id = $1 and mode = 'live' and status <> 'failed'
               and created_at > now() - make_interval(secs => $2)
         ),
         tallied as (
             select id, created_at,
-                count(*) over everything as total,
-                count(*) filter (where status = 'bounce') over everything as bounces,
-                count(*) filter (where status = 'complain') over everything as complaints,
-                count(*) over aged as gone,
-                count(*) filter (where status = 'bounce') over aged as gone_bounces,
-                count(*) filter (where status = 'complain') over aged as gone_complaints
+                sum(recipients) over everything as total,
+                sum(case when status = 'bounce' then recipients else 0 end) over everything as bounces,
+                sum(case when status = 'complain' then recipients else 0 end) over everything as complaints,
+                sum(recipients) over aged as gone,
+                sum(case when status = 'bounce' then recipients else 0 end) over aged as gone_bounces,
+                sum(case when status = 'complain' then recipients else 0 end) over aged as gone_complaints
             from recent
             window everything as (), aged as (order by created_at, id)
         )
@@ -883,6 +885,36 @@ mod tests {
         };
         let window = limit.window_secs() as u64;
         assert!((window - 60..=window).contains(&retry_after));
+    }
+
+    #[sqlx::test(migrations = "../db/migrations")]
+    async fn reputation_limit_counts_recipients(pool: PgPool) {
+        let project = create_project(&pool, "demo").await;
+        let domain = create_domain(&pool, DomainOwner::Project(project), "example.com").await;
+        let limit = ReputationLimit::new(3600, 8, 0.25, 0.25).unwrap();
+        let repo = PostgresEmailRepo::new(pool).with_reputation_limit(limit);
+        let one = vec!["a@test.com".to_string()];
+        let two = vec!["b@test.com".to_string(), "c@test.com".to_string()];
+        let wide = NewEmail {
+            cc_addresses: &two,
+            bcc_addresses: &two,
+            ..email(domain, &two)
+        };
+
+        let bounced = EmailId(repo.create(project, &email(domain, &one)).await.unwrap().id);
+        repo.set_status(bounced, EmailStatus::Bounce).await.unwrap();
+        let wide_id = EmailId(repo.create(project, &wide).await.unwrap().id);
+        repo.create(project, &email(domain, &one)).await.unwrap();
+
+        // 1 of 8 recipients bounced, though 1 of 3 emails did.
+        repo.create(project, &email(domain, &one)).await.unwrap();
+
+        repo.set_status(wide_id, EmailStatus::Bounce).await.unwrap();
+        let err = repo
+            .create(project, &email(domain, &one))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CreateEmailError::ReputationPaused { .. }));
     }
 
     #[sqlx::test(migrations = "../db/migrations")]
