@@ -10,6 +10,7 @@ aws_lambda_events = { version = "1.2.0", default-features = false, features = ["
 # rustls with bundled roots: no OpenSSL to cross-compile, works on Lambda.
 sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "macros", "migrate", "tls-rustls-ring-webpki", "chrono", "uuid", "json"] }
 chrono = { version = "0.4.45", features = ["serde"] }
+chrono-tz = { version = "0.10.4", features = ["serde"] }
 tokio = { version = "1.53.3", features = ["macros"] }
 uuid = {version = "1.28.0", features = ["v4", "serde"] }
 anyhow = "1.0.104"
@@ -23,6 +24,7 @@ dotenvy = "0.15.7"
 db = { path = "crates/db" }
 identity = { path = "crates/identity" }
 courier = { path = "crates/courier" }
+analytics = { path = "crates/analytics" }
 aws-config = {version = "1.13.0", features = ["credentials-login"]}
 aws-sdk-sesv2 = "1.145.0"
 aws-smithy-types = "1.9.1"
