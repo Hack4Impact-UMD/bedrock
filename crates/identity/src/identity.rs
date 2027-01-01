@@ -5,6 +5,7 @@ use crate::{
     auth::{generate_api_key, hash_api_key},
     keys::{ApiKey, ApiKeyRepo, PostgresApiKeyRepo},
     projects::{PostgresProjectRepo, Project, ProjectRepo},
+    users::{PostgresUserRepo, User, UserRepo},
 };
 
 const FIRST_KEY_NAME: &str = "default";
@@ -13,6 +14,8 @@ const FIRST_KEY_NAME: &str = "default";
 pub struct ProjectId(pub Uuid);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApiKeyId(pub Uuid);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserId(pub Uuid);
 
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
@@ -39,14 +42,19 @@ pub struct NewApiKey {
 }
 
 #[derive(Clone)]
-pub struct Identity<K: ApiKeyRepo, P: ProjectRepo> {
+pub struct Identity<K: ApiKeyRepo, P: ProjectRepo, U: UserRepo> {
     keys: K,
     projects: P,
+    users: U,
 }
 
-impl<K: ApiKeyRepo, P: ProjectRepo> Identity<K, P> {
-    pub fn new(keys: K, projects: P) -> Self {
-        Self { keys, projects }
+impl<K: ApiKeyRepo, P: ProjectRepo, U: UserRepo> Identity<K, P, U> {
+    pub fn new(keys: K, projects: P, users: U) -> Self {
+        Self {
+            keys,
+            projects,
+            users,
+        }
     }
 
     pub async fn authenticate_api_key(
@@ -173,6 +181,24 @@ impl<K: ApiKeyRepo, P: ProjectRepo> Identity<K, P> {
 
         Ok(())
     }
+
+    /// Creates or refreshes a user whose org membership was just verified.
+    pub async fn record_verified_user(
+        &self,
+        github_id: i64,
+        login: &str,
+        display_name: Option<&str>,
+        is_org_admin: bool,
+    ) -> Result<User, IdentityError> {
+        Ok(self
+            .users
+            .upsert_verified(github_id, login, display_name, is_org_admin)
+            .await?)
+    }
+
+    pub async fn find_user(&self, id: UserId) -> Result<Option<User>, IdentityError> {
+        Ok(self.users.get(id).await?)
+    }
 }
 
 /// Maps violations of the slug constraints in the `identity.projects` table to their own errors.
@@ -189,11 +215,12 @@ fn slug_error(err: anyhow::Error) -> IdentityError {
     }
 }
 
-impl Identity<PostgresApiKeyRepo, PostgresProjectRepo> {
+impl Identity<PostgresApiKeyRepo, PostgresProjectRepo, PostgresUserRepo> {
     pub fn postgres(pool: PgPool) -> Self {
         Self::new(
             PostgresApiKeyRepo::new(pool.clone()),
-            PostgresProjectRepo::new(pool),
+            PostgresProjectRepo::new(pool.clone()),
+            PostgresUserRepo::new(pool),
         )
     }
 }
