@@ -3,7 +3,7 @@ use analytics::{
 };
 use axum::{
     Extension, Json,
-    extract::{Query, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::StatusCode,
 };
 use chrono::{DateTime, Utc};
@@ -248,10 +248,13 @@ async fn daily_active_users(
     Ok(Json(days))
 }
 
+// 5mb
+const MAX_BATCH_BODY_BYTES: usize = 5000000;
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(record_events, list_events))
         .routes(routes!(count_events))
         .routes(routes!(count_active_users))
         .routes(routes!(daily_active_users))
+        .layer(DefaultBodyLimit::max(MAX_BATCH_BODY_BYTES))
 }
