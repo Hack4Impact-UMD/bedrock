@@ -19,6 +19,9 @@ pub enum ApiError {
     Identity(IdentityError),
     Courier(CourierError),
     Analytics(AnalyticsError),
+    NotLoggedIn,
+    ForbiddenOrigin,
+    Session,
 }
 
 impl From<IdentityError> for ApiError {
@@ -76,6 +79,9 @@ impl ApiError {
                 | AnalyticsError::UnsupportedValue(_) => StatusCode::UNPROCESSABLE_ENTITY,
                 AnalyticsError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
             },
+            Self::NotLoggedIn => StatusCode::UNAUTHORIZED,
+            Self::ForbiddenOrigin => StatusCode::FORBIDDEN,
+            Self::Session => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 }
@@ -92,6 +98,9 @@ impl IntoResponse for ApiError {
             Self::Identity(err) => err.to_string(),
             Self::Courier(err) => err.to_string(),
             Self::Analytics(err) => err.to_string(),
+            Self::NotLoggedIn => "not logged in".to_owned(),
+            Self::ForbiddenOrigin => "origin not allowed".to_owned(),
+            Self::Session => "session error".to_owned(),
         };
         let mut res = (status, Json(ErrorBody { error })).into_response();
         if let Self::Courier(

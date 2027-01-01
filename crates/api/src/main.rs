@@ -5,10 +5,11 @@ use std::{
 };
 
 use analytics::PgAnalyticsService;
-use api::AppState;
+use api::{AppState, GithubBackend, GithubConfig, GithubEndpoints};
 use aws_config::BehaviorVersion;
 use courier::{PgCourierService, ReputationLimit, SendQuota};
 use identity::PgIdentityService;
+use tower_sessions_sqlx_store::PostgresStore;
 
 #[tokio::main]
 async fn main() -> Result<(), lambda_http::Error> {
@@ -19,17 +20,39 @@ async fn main() -> Result<(), lambda_http::Error> {
     let pool = db::connect(&database_url).await?;
     let identity = PgIdentityService::postgres(pool.clone());
     let analytics = PgAnalyticsService::postgres(pool.clone());
+    let sessions = PostgresStore::new(pool.clone())
+        .with_schema_name("identity")?
+        .with_table_name("sessions")?;
+    let github = GithubBackend::new(
+        GithubConfig {
+            client_id: required_env("GITHUB_CLIENT_ID")?,
+            client_secret: required_env("GITHUB_CLIENT_SECRET")?,
+            redirect_url: required_env("GITHUB_REDIRECT_URL")?,
+            org: required_env("GITHUB_ORG")?,
+            endpoints: GithubEndpoints::default(),
+        },
+        identity.clone(),
+    )?;
     let courier = PgCourierService::postgres(pool, ses_client)
         .with_configuration_set(env::var("SES_CONFIGURATION_SET").ok())
         .with_send_quota(send_quota()?)
         .with_reputation_limit(reputation_limit()?);
 
-    lambda_http::run(api::router(AppState {
-        identity,
-        courier,
-        analytics,
-    }))
+    lambda_http::run(api::router(
+        AppState {
+            identity,
+            courier,
+            analytics,
+            sessions,
+            dashboard_origin: required_env("DASHBOARD_ORIGIN")?.parse()?,
+        },
+        github,
+    ))
     .await
+}
+
+fn required_env(name: &str) -> Result<String, lambda_http::Error> {
+    env::var(name).map_err(|e| format!("{name}: {e}").into())
 }
 
 fn send_quota() -> Result<SendQuota, lambda_http::Error> {

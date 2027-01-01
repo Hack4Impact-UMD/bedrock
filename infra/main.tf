@@ -89,6 +89,11 @@ resource "aws_lambda_function" "api" {
       REPUTATION_MIN_SENDS   = var.reputation_min_sends
       MAX_BOUNCE_RATE        = var.max_bounce_rate
       MAX_COMPLAINT_RATE     = var.max_complaint_rate
+      GITHUB_CLIENT_ID       = var.github_client_id
+      GITHUB_CLIENT_SECRET   = var.github_client_secret
+      GITHUB_REDIRECT_URL    = "https://${var.api_domain}/auth/callback"
+      GITHUB_ORG             = var.github_org
+      DASHBOARD_ORIGIN       = "https://${var.dashboard_domain}"
     }
   }
 

@@ -43,6 +43,39 @@ variable "api_domain" {
   default     = "bedrock.umdh4i.org"
 }
 
+variable "dashboard_domain" {
+  description = "Domain the dashboard SPA is served from. The only origin allowed to use session-authenticated routes."
+  type        = string
+  default     = "dash.bedrock.umdh4i.org"
+}
+
+variable "github_org" {
+  description = "GitHub organization whose members can log in to the dashboard."
+  type        = string
+  default     = "Hack4Impact-UMD"
+}
+
+variable "github_client_id" {
+  description = "Client ID of the GitHub OAuth app used for dashboard login."
+  type        = string
+
+  validation {
+    condition     = length(var.github_client_id) > 0
+    error_message = "github_client_id must be set."
+  }
+}
+
+variable "github_client_secret" {
+  description = "Client secret of the GitHub OAuth app used for dashboard login."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = length(var.github_client_secret) > 0
+    error_message = "github_client_secret must be set."
+  }
+}
+
 variable "throttle_rate_limit" {
   description = "Steady-state requests per second allowed across all clients, enforced by API Gateway before Lambda runs."
   type        = number
