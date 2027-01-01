@@ -26,7 +26,7 @@ const MAX_LIMIT: i64 = 100;
 
 #[derive(Deserialize, ToSchema)]
 struct RecordEventsRequest {
-    /// From 1 to 500 events.
+    /// From 1 to 200 events.
     pub events: Vec<NewEvent>,
 }
 

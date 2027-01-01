@@ -7,7 +7,8 @@ use crate::events::{
     DailyActiveUsers, Event, EventCount, EventId, EventRepo, NewEvent, PostgresEventRepo, TimeRange,
 };
 
-const MAX_BATCH: usize = 500;
+// Keeps a batch of maximum-size events under the 5 MB request body limit in the api crate.
+const MAX_BATCH: usize = 200;
 const MAX_TEXT_LEN: usize = 200;
 const MAX_PROPERTIES_BYTES: usize = 16 * 1024;
 const MAX_DAILY_RANGE_DAYS: i64 = 366;
