@@ -4,6 +4,7 @@ use std::{
     str::FromStr,
 };
 
+use analytics::PgAnalyticsService;
 use api::AppState;
 use aws_config::BehaviorVersion;
 use courier::{PgCourierService, ReputationLimit, SendQuota};
@@ -17,12 +18,18 @@ async fn main() -> Result<(), lambda_http::Error> {
     let database_url = env::var("DATABASE_URL")?;
     let pool = db::connect(&database_url).await?;
     let identity = PgIdentityService::postgres(pool.clone());
+    let analytics = PgAnalyticsService::postgres(pool.clone());
     let courier = PgCourierService::postgres(pool, ses_client)
         .with_configuration_set(env::var("SES_CONFIGURATION_SET").ok())
         .with_send_quota(send_quota()?)
         .with_reputation_limit(reputation_limit()?);
 
-    lambda_http::run(api::router(AppState { identity, courier })).await
+    lambda_http::run(api::router(AppState {
+        identity,
+        courier,
+        analytics,
+    }))
+    .await
 }
 
 fn send_quota() -> Result<SendQuota, lambda_http::Error> {

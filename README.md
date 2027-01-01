@@ -8,7 +8,7 @@
 An API providing shared services for H4I projects:
 
 * Transactional email (AWS SES)
-* Project Analytics (coming soon...)
+* Project Analytics
 * Per-project API key authentication
 
 Inspired by GT Bits of Good's [juno](https://github.com/GTBitsOfGood/juno).

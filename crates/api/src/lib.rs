@@ -1,3 +1,4 @@
+use analytics::PgAnalyticsService;
 use axum::{Json, Router};
 use courier::PgCourierService;
 use identity::PgIdentityService;
@@ -16,6 +17,7 @@ mod v1;
 pub struct AppState {
     pub identity: PgIdentityService,
     pub courier: PgCourierService,
+    pub analytics: PgAnalyticsService,
 }
 
 #[derive(OpenApi)]
@@ -26,6 +28,7 @@ pub struct AppState {
         (name = "health", description = "Service health"),
         (name = "identity", description = "Projects and API keys"),
         (name = "courier", description = "Sending domains and transactional email"),
+        (name = "analytics", description = "Event reporting and usage queries"),
     ),
 )]
 struct ApiDoc;

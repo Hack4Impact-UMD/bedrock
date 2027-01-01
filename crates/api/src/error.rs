@@ -1,3 +1,4 @@
+use analytics::AnalyticsError;
 use axum::{
     Json,
     http::{StatusCode, header},
@@ -17,6 +18,7 @@ pub struct ErrorBody {
 pub enum ApiError {
     Identity(IdentityError),
     Courier(CourierError),
+    Analytics(AnalyticsError),
 }
 
 impl From<IdentityError> for ApiError {
@@ -28,6 +30,12 @@ impl From<IdentityError> for ApiError {
 impl From<CourierError> for ApiError {
     fn from(err: CourierError) -> Self {
         Self::Courier(err)
+    }
+}
+
+impl From<AnalyticsError> for ApiError {
+    fn from(err: AnalyticsError) -> Self {
+        Self::Analytics(err)
     }
 }
 
@@ -60,6 +68,14 @@ impl ApiError {
                 },
                 CourierError::Throttled { .. } => StatusCode::TOO_MANY_REQUESTS,
             },
+            Self::Analytics(err) => match err {
+                AnalyticsError::InvalidBatchSize
+                | AnalyticsError::InvalidEvent { .. }
+                | AnalyticsError::InvalidRange
+                | AnalyticsError::RangeTooLong
+                | AnalyticsError::UnsupportedValue(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                AnalyticsError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            },
         }
     }
 }
@@ -75,6 +91,7 @@ impl IntoResponse for ApiError {
         let error = match &self {
             Self::Identity(err) => err.to_string(),
             Self::Courier(err) => err.to_string(),
+            Self::Analytics(err) => err.to_string(),
         };
         let mut res = (status, Json(ErrorBody { error })).into_response();
         if let Self::Courier(
