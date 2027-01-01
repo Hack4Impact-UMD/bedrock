@@ -55,7 +55,10 @@ async fn login(auth: AuthSession, session: Session) -> Result<Redirect, ApiError
     session
         .insert(PENDING_LOGIN_KEY, PendingLogin { state, verifier })
         .await?;
-    session.set_expiry(Some(PENDING_LOGIN_EXPIRY));
+    // don't set pending expiry if the user is already logged in
+    if auth.user().await.is_none() {
+        session.set_expiry(Some(PENDING_LOGIN_EXPIRY));
+    }
 
     Ok(Redirect::to(&url))
 }
